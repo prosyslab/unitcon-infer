@@ -747,7 +747,18 @@ module Map = struct
       >>| add_dependency_for_return (Var.of_id ret_id) value_val
       |> Basic.map_continue
     in
-    [astate1; astate2]
+    (* case 3: the modeled key/value pair is not the one we are querying, but the map may still
+       contain another entry for [key]. Keep an additional non-null branch so we do not lose
+       successful lookups when the abstraction only remembers a representative entry. *)
+    let found_val = AbstractValue.mk_fresh () in
+    let astate3 =
+      PulseArithmetic.and_positive found_val astate
+      >>| PulseOperations.write_id ret_id (found_val, Hist.single_event path event)
+      >>| add_dependency_for_return (Var.of_id ret_id) key
+      >>| add_dependency_for_return (Var.of_id ret_id) found_val
+      |> Basic.map_continue
+    in
+    [astate1; astate2; astate3]
 
 
   let get ~desc coll (key, _) : model =
@@ -774,7 +785,19 @@ module Map = struct
       in
       get_key_coll_not_known_empty key key_val value_val ret_id path event astate2
     in
-    astate1 :: astates2
+    let ret_var = Var.of_id ret_id in
+    let add_collection_dependency result =
+      PulseResult.map result ~f:(function
+        | ContinueProgram astate ->
+            let astate =
+              add_dependency_for_return ret_var (fst coll) astate
+              |> PulseOperations.add_nested_addr_dependency_to_var ret_var (fst coll)
+            in
+            ContinueProgram astate
+        | exec_state ->
+            exec_state )
+    in
+    List.map ~f:add_collection_dependency (astate1 :: astates2)
 end
 
 module Integer = struct
