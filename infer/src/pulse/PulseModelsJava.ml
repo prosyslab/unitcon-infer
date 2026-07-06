@@ -813,6 +813,12 @@ module Integer = struct
     let* astate, int_field =
       PulseOperations.eval_access path Write location this (FieldAccess internal_int) astate
     in
+    let astate =
+      add_dependency_for_write_field (fst int_field) ~ref:None (fst this) (fst init_value) astate
+    in
+    let astate =
+      add_dependency_for_write_field (fst this_address) ~ref:None (fst this) (fst init_value) astate
+    in
     let* astate = PulseOperations.write_deref path location ~ref:int_field ~obj:init_value astate in
     PulseOperations.write_deref path location ~ref:this_address ~obj:this astate
 
@@ -840,8 +846,10 @@ module Integer = struct
   let int_val this : model =
    fun {path; location; ret= ret_id, _} astate ->
     let<*> astate, _int_addr1, (int_value, hist) = load_backing_int path location this astate in
+    let ret_var = Var.of_id ret_id in
     PulseOperations.write_id ret_id (int_value, Hist.hist path hist) astate
-    |> add_dependency_for_return (Var.of_id ret_id) int_value
+    |> add_dependency_for_return ret_var int_value
+    |> add_dependency_for_return ret_var (fst this)
     |> Basic.ok_continue
 
 
