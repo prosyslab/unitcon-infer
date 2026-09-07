@@ -572,6 +572,18 @@ let java_resource_release ~recursive address astate =
 
 let add_dynamic_type typ address astate = AddressAttributes.add_dynamic_type typ address astate
 
+let get_operations address astate =
+  AddressAttributes.find_opt address astate
+  |> Option.value_map ~default:Attribute.OperationSet.empty ~f:Attributes.get_operations
+
+
+let add_operation_for_call ?(inherited = Attribute.OperationSet.empty) call location address astate
+    =
+  let trace = Trace.Immediate {location; history= ValueHistory.epoch} in
+  let ops = Attribute.OperationSet.add Attribute.Operation.{call; trace} inherited in
+  AddressAttributes.add_one address (Attribute.Operations ops) astate
+
+
 let add_ref_counted address astate = AddressAttributes.add_ref_counted address astate
 
 let is_ref_counted address astate = AddressAttributes.is_ref_counted address astate

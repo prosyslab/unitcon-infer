@@ -289,6 +289,16 @@ val java_resource_release : recursive:bool -> AbstractValue.t -> t -> t
 
 val add_dynamic_type : Typ.t -> AbstractValue.t -> t -> t
 
+val get_operations : AbstractValue.t -> t -> Attribute.OperationSet.t
+(** the set of operations already recorded as having contributed to the given address's value *)
+
+val add_operation_for_call :
+  ?inherited:Attribute.OperationSet.t -> CallEvent.t -> Location.t -> AbstractValue.t -> t -> t
+(** record that the given call was invoked with the given address as receiver. [inherited]
+    operations (e.g. those already recorded on the call's arguments) are carried over onto the
+    address as well, so that operation sets stay consistent regardless of how intermediate values
+    are named *)
+
 val add_ref_counted : AbstractValue.t -> t -> t
 
 val is_ref_counted : AbstractValue.t -> t -> bool

@@ -71,6 +71,40 @@ let add_this_dependency_for_unknown_call formals_opt actuals astate =
       astate
 
 
+(* operations already recorded on any of [actuals], unioned together. This lets an operation set
+   accumulate transitively through chains of intermediate variables (e.g. [p' = toMap(p); param =
+   collect(p')] should record both [toMap] and [collect] for [param], not just [collect]), so that
+   the recorded set does not depend on how the code happens to name or split up intermediate
+   values. *)
+let operations_of_actuals actuals astate =
+  List.fold_left actuals ~init:Attribute.OperationSet.empty ~f:(fun ops ((actual_val, _), _) ->
+      Attribute.OperationSet.union ops (PulseOperations.get_operations actual_val astate) )
+
+
+(* record which operation (e.g. an instance method call) was invoked with a given field's value as
+   receiver, so that bottom-up summary composition can tell callers which operations were applied
+   to that field, not just whether it was written to *)
+let add_operation_for_receiver call_loc call callee_pname_opt actuals astate =
+  match actuals with
+  | ((receiver_val, _), _) :: _
+    when Option.exists callee_pname_opt ~f:(fun p ->
+             Procname.is_java p && not (Procname.is_java_static_method p) ) ->
+      let inherited = operations_of_actuals actuals astate in
+      PulseOperations.add_operation_for_call ~inherited call call_loc receiver_val astate
+  | _ ->
+      astate
+
+
+(* record which call produced a given return value. This complements
+   [add_operation_for_receiver]: a field that is replaced wholesale (e.g.
+   [this.field = Collections.unmodifiableMap(parameters)]) is not mutated through a receiver, so
+   the only place the producing call can be recorded is on the value that ends up written into the
+   field. *)
+let add_operation_for_return call_loc call actuals ret_val astate =
+  let inherited = operations_of_actuals actuals astate in
+  PulseOperations.add_operation_for_call ~inherited call call_loc ret_val astate
+
+
 let unknown_call ({PathContext.timestamp} as path) call_loc (reason : CallEvent.t) callee_pname_opt
     ~ret ~actuals ~formals_opt ({AbductiveDomain.post} as astate) =
   let hist =
@@ -78,6 +112,8 @@ let unknown_call ({PathContext.timestamp} as path) call_loc (reason : CallEvent.
       (Call {f= reason; location= call_loc; in_call= ValueHistory.epoch; timestamp})
   in
   let ret_val = AbstractValue.mk_fresh () in
+  let astate = add_operation_for_receiver call_loc reason callee_pname_opt actuals astate in
+  let astate = add_operation_for_return call_loc reason actuals ret_val astate in
   (* If the call is unknown call, we add parameter dependencies to the return value and "this" actual *)
   let astate = add_this_dependency_for_unknown_call formals_opt actuals astate in
   let astate =
@@ -231,7 +267,9 @@ let apply_callee tenv ({PathContext.timestamp} as path) ~caller_proc_desc callee
       let post =
         match return_val_opt with
         | Some return_val_hist ->
-            PulseOperations.write_id (fst ret) return_val_hist post
+            let post = PulseOperations.write_id (fst ret) return_val_hist post in
+            add_operation_for_return call_loc (CallEvent.Call callee_pname) actuals
+              (fst return_val_hist) post
         | None ->
             PulseOperations.havoc_id (fst ret)
               (ValueHistory.singleton
@@ -397,6 +435,10 @@ let ( let<*> ) x f =
 
 let call_aux tenv path caller_proc_desc call_loc callee_pname ret actuals call_kind
     (callee_proc_attrs : ProcAttributes.t) exec_states (astate : AbductiveDomain.t) =
+  let astate =
+    add_operation_for_receiver call_loc (CallEvent.Call callee_pname) (Some callee_pname) actuals
+      astate
+  in
   let formals =
     List.map callee_proc_attrs.formals ~f:(fun (mangled, typ, _) ->
         (Pvar.mk mangled callee_pname |> Var.of_pvar, typ) )

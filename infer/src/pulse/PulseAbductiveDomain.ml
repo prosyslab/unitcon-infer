@@ -191,11 +191,32 @@ let pp f
     need_specialization SkippedCalls.pp skipped_calls PulseTopl.pp_state topl
 
 
+let yojson_of_operations attrs =
+  let assoc =
+    BaseAddressAttributes.fold
+      (fun addr attrs_at_addr acc ->
+        let ops = Attributes.get_operations attrs_at_addr in
+        if Attribute.OperationSet.is_empty ops then acc
+        else
+          let calls =
+            Attribute.OperationSet.fold
+              (fun Attribute.Operation.{call; _} acc ->
+                String.Set.add acc (F.asprintf "%a" CallEvent.pp_name_only call) )
+              ops String.Set.empty
+            |> String.Set.elements
+            |> List.map ~f:(fun call -> `String call)
+          in
+          (F.asprintf "%a" AbstractValue.pp addr, `List calls) :: acc )
+      attrs []
+  in
+  `Assoc assoc
+
+
 let pp_summary f {post; pre; path_condition; cost; guard_trace} =
   let itv = PathCondition.pp_summary f path_condition in
-  let pre = F.asprintf "%a" PreDomain.pp_summary pre |> String.split ~on:';' in
-  let post = F.asprintf "%a" PostDomain.pp_summary post |> String.split ~on:';' in
-  match (pre, post) with
+  let pre_str = F.asprintf "%a" PreDomain.pp_summary pre |> String.split ~on:';' in
+  let post_str = F.asprintf "%a" PostDomain.pp_summary post |> String.split ~on:';' in
+  match (pre_str, post_str) with
   | [pre_stack; pre_heap; pre_dep], [post_stack; post_heap; post_dep] ->
       itv
       @ [ ("Cost", `String (pp_cost cost))
@@ -205,7 +226,8 @@ let pp_summary f {post; pre; path_condition; cost; guard_trace} =
         ; ("Precond_Dependency", `String pre_dep)
         ; ("Postcond_Stack", `String post_stack)
         ; ("Postcond_Heap", `String post_heap)
-        ; ("Postcond_Dependency", `String post_dep) ]
+        ; ("Postcond_Dependency", `String post_dep)
+        ; ("Operations", yojson_of_operations (post :> BaseDomain.t).attrs) ]
   | _ ->
       itv
 

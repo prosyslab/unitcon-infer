@@ -63,6 +63,12 @@ module CopiedInto : sig
   val pp : F.formatter -> t -> unit
 end
 
+module Operation : sig
+  type t = {call: CallEvent.t; trace: Trace.t} [@@deriving compare, equal]
+end
+
+module OperationSet : PrettyPrintable.PPSet with type elt = Operation.t
+
 type t =
   | AddressOfCppTemporary of Var.t * ValueHistory.t
   | AddressOfStackVariable of Var.t * Location.t * ValueHistory.t
@@ -78,6 +84,9 @@ type t =
   | MustBeValid of Timestamp.t * Trace.t * Invalidation.must_be_valid_reason option
   | MustNotBeTainted of TaintSinkSet.t
   | JavaResourceReleased
+  | Operations of OperationSet.t
+      (** records which mutating operations (e.g. [List.set]/[add]/[remove]) were invoked with
+          this value as receiver *)
   | PropagateTaintFrom of taint_in list
   | RefCounted
   | SourceOriginOfCopy of {source: PulseAbstractValue.t; is_const_ref: bool}
@@ -146,6 +155,8 @@ module Attributes : sig
     t -> (Timestamp.t * Trace.t * Invalidation.must_be_valid_reason option) option
 
   val get_must_not_be_tainted : t -> TaintSinkSet.t
+
+  val get_operations : t -> OperationSet.t
 
   val get_written_to : t -> Trace.t option
 

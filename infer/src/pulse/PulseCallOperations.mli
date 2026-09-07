@@ -41,3 +41,14 @@ val unknown_call :
     the return value as appropriate *)
 
 val conservatively_initialize_args : AbstractValue.t list -> t -> t
+
+val add_operation_for_receiver :
+     Location.t
+  -> CallEvent.t
+  -> Procname.t option
+  -> ((AbstractValue.t * ValueHistory.t) * Typ.t) list
+  -> t
+  -> t
+(** record that the given call was invoked with the first actual (assumed to be the receiver of a
+    Java instance method call) as receiver, so that bottom-up summary composition can tell callers
+    which operations were applied to a given field, not just whether it was written to *)

@@ -110,6 +110,15 @@ module Attribute = struct
           Fieldname.pp fmt field
   end
 
+  module Operation = struct
+    type t = {call: CallEvent.t; trace: Trace.t} [@@deriving compare, equal]
+
+    let pp fmt {call; trace} =
+      F.fprintf fmt "%a" (Trace.pp ~pp_immediate:(fun fmt -> CallEvent.pp fmt call)) trace
+  end
+
+  module OperationSet = PrettyPrintable.MakePPSet (Operation)
+
   type t =
     | AddressOfCppTemporary of Var.t * ValueHistory.t
     | AddressOfStackVariable of Var.t * Location.t * ValueHistory.t
@@ -125,6 +134,7 @@ module Attribute = struct
     | MustBeValid of Timestamp.t * Trace.t * Invalidation.must_be_valid_reason option
     | MustNotBeTainted of TaintSinkSet.t
     | JavaResourceReleased
+    | Operations of OperationSet.t
     | PropagateTaintFrom of taint_in list
       (* [v -> PropagateTaintFrom \[v1; ..; vn\]] does not
          retain [v1] to [vn], in fact they should be collected
@@ -172,6 +182,8 @@ module Attribute = struct
   let must_be_valid_rank = Variants.mustbevalid.rank
 
   let must_not_be_tainted_rank = Variants.mustnotbetainted.rank
+
+  let operations_rank = Variants.operations.rank
 
   let propagate_taint_from_rank = Variants.propagatetaintfrom.rank
 
@@ -255,6 +267,8 @@ module Attribute = struct
         F.fprintf f "MustNotBeTainted%a" TaintSinkSet.pp sinks
     | JavaResourceReleased ->
         F.pp_print_string f "Released"
+    | Operations ops ->
+        F.fprintf f "Operations%a" OperationSet.pp ops
     | PropagateTaintFrom taints_in ->
         F.fprintf f "PropagateTaintFrom([%a])" (Pp.seq ~sep:";" pp_taint_in) taints_in
     | RefCounted ->
@@ -293,6 +307,7 @@ module Attribute = struct
     | DynamicType _
     | EndOfCollection
     | JavaResourceReleased
+    | Operations _
     | PropagateTaintFrom _
     | SourceOriginOfCopy _
     | StdMoved
@@ -320,6 +335,7 @@ module Attribute = struct
     | ISLAbduced _
     | Invalid _
     | JavaResourceReleased
+    | Operations _
     | PropagateTaintFrom _
     | RefCounted
     | SourceOriginOfCopy _
@@ -355,6 +371,7 @@ module Attribute = struct
     | MustBeValid _
     | MustNotBeTainted _
     | JavaResourceReleased
+    | Operations _
     | PropagateTaintFrom _
     | RefCounted
     | StdMoved
@@ -415,6 +432,11 @@ module Attribute = struct
         TaintSanitized (TaintSanitizedSet.map add_call_to_taint_sanitized taint_sanitized)
     | UnknownEffect (call, hist) ->
         UnknownEffect (call, add_call_to_history hist)
+    | Operations ops ->
+        let add_call_to_operation Operation.{call; trace} =
+          Operation.{call; trace= add_call_to_trace trace}
+        in
+        Operations (OperationSet.map add_call_to_operation ops)
     | WrittenTo trace ->
         WrittenTo (add_call_to_trace trace)
     | CopiedInto _ | SourceOriginOfCopy _ ->
@@ -484,6 +506,7 @@ module Attribute = struct
       | MustBeValid _
       | MustNotBeTainted _
       | JavaResourceReleased
+      | Operations _
       | RefCounted
       | SourceOriginOfCopy _
       | StdMoved
@@ -524,6 +547,13 @@ module Attributes = struct
       |> Option.value ~default:Attribute.TaintSinkSet.empty
 
 
+    let get_operations attrs =
+      get_by_rank Attribute.operations_rank
+        ~dest:(function[@warning "-8"] Operations ops -> ops)
+        attrs
+      |> Option.value ~default:Attribute.OperationSet.empty
+
+
     let add attrs value =
       let open Attribute in
       match value with
@@ -542,6 +572,11 @@ module Attributes = struct
           else
             let sinks = get_must_not_be_tainted attrs in
             update (MustNotBeTainted (TaintSinkSet.union new_sinks sinks)) attrs
+      | Operations new_ops ->
+          if OperationSet.is_empty new_ops then attrs
+          else
+            let existing_ops = get_operations attrs in
+            update (Operations (OperationSet.union new_ops existing_ops)) attrs
       | _ ->
           add attrs value
   end
@@ -603,6 +638,7 @@ module Attributes = struct
     || mem_by_rank Attribute.invalid_rank attrs
     || mem_by_rank Attribute.unknown_effect_rank attrs
     || mem_by_rank Attribute.java_resource_released_rank attrs
+    || mem_by_rank Attribute.operations_rank attrs
 
 
   let is_always_reachable = mem_by_rank Attribute.always_reachable_rank

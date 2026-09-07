@@ -367,6 +367,14 @@ module PulseTransferFunctions = struct
                 value )
           in
           let astate = PulseCallOperations.conservatively_initialize_args arg_values astate in
+          let astate =
+            let actuals =
+              List.map func_args ~f:(fun {ProcnameDispatcher.Call.FuncArg.arg_payload; typ} ->
+                  (arg_payload, typ) )
+            in
+            PulseCallOperations.add_operation_for_receiver call_loc (CallEvent.Call callee_procname)
+              (Some callee_procname) actuals astate
+          in
           ( model
               { analysis_data
               ; dispatch_call_eval_args
