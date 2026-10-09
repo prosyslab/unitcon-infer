@@ -491,6 +491,11 @@ let call_aux tenv path caller_proc_desc call_loc callee_pname ret actuals call_k
   if should_keep_at_most_one_disjunct then
     L.d_printfln "Will keep at most one disjunct because %a is in block list" Procname.pp
       callee_pname ;
+  let exec_states =
+    List.sort exec_states ~compare:(fun state1 state2 ->
+        AbductiveDomain.compare_cost (ExecutionDomain.get_cost state1)
+          (ExecutionDomain.get_cost state2) )
+  in
   (* call {!AbductiveDomain.PrePost.apply} on each pre/post pair in the summary. *)
   List.fold ~init:([], None) exec_states ~f:(fun (posts, contradiction) callee_exec_state ->
       if should_keep_at_most_one_disjunct && not (List.is_empty posts) then (posts, contradiction)
