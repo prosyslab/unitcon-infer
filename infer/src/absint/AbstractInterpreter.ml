@@ -480,16 +480,6 @@ struct
          (Procdesc.Node.get_proc_name node |> Procname.to_string)
 
 
-  let is_target_proc_from_instr instr =
-    let loc =
-      match instr with Some instr -> Sil.location_of_instr instr | None -> Location.dummy
-    in
-    let filename = if SourceFile.is_invalid loc.file then "" else SourceFile.to_rel_path loc.file in
-    String.equal Config.target_file_name filename
-    && Int.( <= ) !target_method.start_line loc.line
-    && Int.( <= ) loc.line !target_method.end_line
-
-
   let calculate_cost node disj =
     let node = CFG.Node.underlying_node node in
     let loc = Procdesc.Node.get_loc node in
@@ -513,12 +503,11 @@ struct
        set from [exec_node_instrs], so [remaining_disjuncts] should always be [Some _]. *)
     let limit = Option.value_exn (AnalysisState.get_remaining_disjuncts ()) in
     let pre_disjuncts = T.sort pre_disjuncts in
-    let node' = CFG.Node.underlying_node node in
     let (disjuncts, non_disj_astates), _ =
       List.foldi pre_disjuncts
         ~init:(([], []), 0)
         ~f:(fun i (((post, non_disj_astates) as post_astate), n_disjuncts) pre_disjunct ->
-          if n_disjuncts >= limit && not (is_target_proc_from_node node') then (
+          if n_disjuncts >= limit then (
             L.d_printfln "@[<v2>Reached max disjuncts limit, skipping disjunct #%d@;@]" i ;
             (post_astate, n_disjuncts) )
           else (
@@ -559,7 +548,7 @@ struct
         ~f:(fun i (((post, non_disj_astates) as post_astate), n_disjuncts) pre_disjunct ->
           let limit = disjunct_limit - n_disjuncts in
           AnalysisState.set_remaining_disjuncts limit ;
-          if limit <= 0 && not (is_target_proc_from_instr (Instrs.last instrs)) then (
+          if limit <= 0 then (
             L.d_printfln "@[Reached disjunct limit: already got %d disjuncts@]@;" limit ;
             (post_astate, n_disjuncts) )
           else if is_new_pre pre_disjunct then (
