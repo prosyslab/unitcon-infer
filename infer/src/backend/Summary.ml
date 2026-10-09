@@ -67,6 +67,8 @@ let yojson_of_t {proc_desc; payloads; callee_pnames} =
   in
   let loc = Procdesc.get_loc proc_desc in
   let filename = loc.Location.file |> SourceFile.to_string in
+  let start_loc = Procdesc.get_start_node proc_desc |> Procdesc.Node.get_loc in
+  let last_loc = Procdesc.get_exit_node proc_desc |> Procdesc.Node.get_loc in
   let param = Procdesc.pp_formal proc_desc |> rm_char |> Str.split (Str.regexp "  ") in
   let callee_names = Procname.Set.elements callee_pnames in
   let proc_name = Procdesc.get_proc_name proc_desc in
@@ -80,6 +82,8 @@ let yojson_of_t {proc_desc; payloads; callee_pnames} =
     ; ("is_static", `List [`String (Procname.get_method_type proc_name)])
     ; ("param", `List (List.map ~f:(fun x -> `String x) param))
     ; ("filename", `List [`String filename])
+    ; ("startline", `Int start_loc.line)
+    ; ("lastline", `Int last_loc.line)
     ; ("summary", list)
     ; ("callee", `List (List.map ~f:(fun x -> `String (Procname.to_string x)) callee_names)) ]
 
