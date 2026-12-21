@@ -26,6 +26,9 @@ type error =
       ; must_be_valid: Trace.t * Invalidation.must_be_valid_reason option }
   | ReportableError of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
   | ISLError of {astate: AbductiveDomain.t}
+  | ForcedNullAlarm of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
+      (** a null dereference at the target line, in a state where the object is null; the path
+          goes on with the object not being null *)
   | Summary of summary_error
 
 type 'a t = ('a, error) PulseResult.t
@@ -50,6 +53,11 @@ type abductive_summary_error =
 val of_result_f : ('a, error) result -> f:(error -> 'a) -> 'a t
 
 val of_result : (AbductiveDomain.t, error) result -> AbductiveDomain.t t
+
+val add_forced_null_alarms : error list -> 'a t -> 'a t
+(** A result that already fails is kept as is. *)
+
+val split_forced_null_alarms : 'a t -> error list * 'a t
 
 val of_error_f : error -> f:(error -> 'a) -> 'a t
 

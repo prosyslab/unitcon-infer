@@ -41,6 +41,7 @@ module Import = struct
         ; must_be_valid: Trace.t * Invalidation.must_be_valid_reason option }
     | ReportableError of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
     | ISLError of {astate: AbductiveDomain.t}
+    | ForcedNullAlarm of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
     | Summary of base_summary_error
 
   include PulseResult.Let_syntax
@@ -124,27 +125,31 @@ let check_addr_access path ?(taint_op = false) ?must_be_valid_reason access_mode
   in
   let filename = location.Location.file |> SourceFile.to_rel_path in
   let linenum = location.Location.line in
-  if
+  let is_target =
     String.equal filename Config.target_file_name
     && Int.equal linenum Config.target_file_line
     && Config.interproc |> not && taint_op |> not
-  then
-    Error (Invalidation.ConstantDereference IntLit.zero, access_trace)
-    |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
-           ReportableError
-             { diagnostic=
-                 Diagnostic.AccessToInvalidAddress
-                   { calling_context= []
-                   ; invalid_address= Decompiler.find address astate
-                   ; invalidation
-                   ; invalidation_trace
-                   ; access_trace
-                   ; must_be_valid_reason }
-             ; astate } )
-    |> AccessResult.of_result_f ~f:(fun _ -> AbductiveDomain.initialize address astate)
-  else
-    let* astate =
-      AddressAttributes.check_valid path ?must_be_valid_reason access_trace address astate
+  in
+  let null_alarm astate =
+    ForcedNullAlarm
+      { diagnostic=
+          Diagnostic.AccessToInvalidAddress
+            { calling_context= []
+            ; invalid_address= Decompiler.find address astate
+            ; invalidation= ConstantDereference IntLit.zero
+            ; invalidation_trace= access_trace
+            ; access_trace
+            ; must_be_valid_reason }
+      ; astate }
+  in
+  let null_alarms =
+    if is_target && Config.target_is_null_dereference then
+      PulseArithmetic.assume_null address astate |> Option.map ~f:null_alarm |> Option.to_list
+    else []
+  in
+  let access_result =
+    if is_target && not Config.target_is_null_dereference then
+      Error (Invalidation.ConstantDereference IntLit.zero, access_trace)
       |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
              ReportableError
                { diagnostic=
@@ -156,31 +161,48 @@ let check_addr_access path ?(taint_op = false) ?must_be_valid_reason access_mode
                      ; access_trace
                      ; must_be_valid_reason }
                ; astate } )
-      |> AccessResult.of_result
-    in
-    match access_mode with
-    | Read ->
-        let astate =
-          let guard =
-            PulseGuard.mk_initialized_check ~location ~timestamp:path.PathContext.timestamp
-              ~entities:(entities_with_dependency (entities_of_address address astate) astate)
-              ~abstract_value:(Some address)
-          in
-          AbductiveDomain.add_guard guard astate
-        in
-        AddressAttributes.check_initialized path access_trace address astate
-        |> Result.map_error ~f:(fun () ->
+      |> AccessResult.of_result_f ~f:(fun _ -> AbductiveDomain.initialize address astate)
+    else
+      let* astate =
+        AddressAttributes.check_valid path ?must_be_valid_reason access_trace address astate
+        |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->
                ReportableError
                  { diagnostic=
-                     Diagnostic.ReadUninitializedValue {calling_context= []; trace= access_trace}
+                     Diagnostic.AccessToInvalidAddress
+                       { calling_context= []
+                       ; invalid_address= Decompiler.find address astate
+                       ; invalidation
+                       ; invalidation_trace
+                       ; access_trace
+                       ; must_be_valid_reason }
                  ; astate } )
-        |> AccessResult.of_result_f ~f:(fun _ ->
-               (* do not report further uninitialized reads errors on this value *)
-               AbductiveDomain.initialize address astate )
-    | Write ->
-        Ok (AbductiveDomain.initialize address astate)
-    | NoAccess ->
-        Ok astate
+        |> AccessResult.of_result
+      in
+      match access_mode with
+      | Read ->
+          let astate =
+            let guard =
+              PulseGuard.mk_initialized_check ~location ~timestamp:path.PathContext.timestamp
+                ~entities:(entities_with_dependency (entities_of_address address astate) astate)
+                ~abstract_value:(Some address)
+            in
+            AbductiveDomain.add_guard guard astate
+          in
+          AddressAttributes.check_initialized path access_trace address astate
+          |> Result.map_error ~f:(fun () ->
+                 ReportableError
+                   { diagnostic=
+                       Diagnostic.ReadUninitializedValue {calling_context= []; trace= access_trace}
+                   ; astate } )
+          |> AccessResult.of_result_f ~f:(fun _ ->
+                 (* do not report further uninitialized reads errors on this value *)
+                 AbductiveDomain.initialize address astate )
+      | Write ->
+          Ok (AbductiveDomain.initialize address astate)
+      | NoAccess ->
+          Ok astate
+  in
+  AccessResult.add_forced_null_alarms null_alarms access_result
 
 
 let check_and_abduce_addr_access_isl path access_mode location (address, history)
@@ -350,6 +372,11 @@ let eval path mode location exp0 astate =
         (* TODO: record actual string value; since we are making strings be a record in memory
            instead of pure values some care has to be added to access string values once written *)
         let v = AbstractValue.mk_fresh () in
+        let astate =
+          (* storing the length below must not count as a possible null dereference *)
+          if Config.target_is_null_dereference then PulseArithmetic.and_neq_null v astate
+          else astate
+        in
         let* astate, (len_addr, hist) =
           eval_access path Write location
             (v, ValueHistory.singleton (Assignment (location, timestamp)))

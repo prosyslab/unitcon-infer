@@ -838,6 +838,11 @@ let check_all_valid path callee_proc_name call_location {AbductiveDomain.pre; _}
              if
                String.equal filename Config.target_file_name
                && Int.equal linenum Config.target_file_line
+               (* Null pointer exception without --interproc: no alarm here, since a dereference
+                  inside the callee is not at the target line (the callee is the top frame).
+                  The target line's own dereferences raise the alarm in [check_addr_access].
+                  Other exceptions, and null pointer exceptions with --interproc: raise it here. *)
+               && not Config.target_is_null_dereference
              then
                Error (Invalidation.ConstantDereference IntLit.zero, access_trace)
                |> Result.map_error ~f:(fun (invalidation, invalidation_trace) ->

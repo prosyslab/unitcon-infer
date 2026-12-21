@@ -739,6 +739,8 @@ val summaries_caches_max_size : int
 
 val suppress_lint_ignore_types : bool
 
+val target_is_null_dereference : bool
+
 val target_file_line : int
 
 val target_file_name : string

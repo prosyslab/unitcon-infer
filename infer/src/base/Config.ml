@@ -2816,6 +2816,12 @@ and summaries_caches_max_size =
     "The maximum amount of elements the summaries LRU caches can hold"
 
 
+and target_bug_type =
+  CLOpt.mk_string ~long:"target-bug-type" ~default:""
+    "Exception the target is expected to raise. A forced alarm for a null pointer exception is \
+     dropped when the object cannot be null."
+
+
 and target_file_line = CLOpt.mk_int ~long:"target-file-line" ~default:(-2) "Make force alarm"
 
 and target_file_name = CLOpt.mk_string ~long:"target-file-name" ~default:"" "Make force alarm"
@@ -3939,6 +3945,10 @@ and subtype_multirange = !subtype_multirange
 and summaries_caches_max_size = !summaries_caches_max_size
 
 and suppress_lint_ignore_types = !suppress_lint_ignore_types
+
+and target_is_null_dereference =
+  String.equal !target_bug_type "java.lang.NullPointerException" && not !interproc
+
 
 and target_file_line = !target_file_line
 

@@ -203,7 +203,7 @@ let summary_error_of_error tenv proc_desc location (error : AccessResult.error) 
       summary_of_error_post tenv proc_desc location
         (fun astate -> PotentialInvalidAccessSummary {astate; address; must_be_valid})
         astate
-  | ReportableError {astate; diagnostic} ->
+  | ReportableError {astate; diagnostic} | ForcedNullAlarm {astate; diagnostic} ->
       summary_of_error_post tenv proc_desc location
         (fun astate -> ReportableErrorSummary {astate; diagnostic})
         astate
@@ -314,25 +314,39 @@ let report_errors tenv proc_desc err_log location errors =
              report_error tenv proc_desc err_log location error )
 
 
+let report_exec_result tenv proc_desc err_log location exec_result =
+  match PulseResult.to_result exec_result with
+  | Ok post ->
+      Some post
+  | Error errors -> (
+    match report_errors tenv proc_desc err_log location errors with
+    | Unsat ->
+        L.d_printfln "UNSAT discovered during error reporting" ;
+        None
+    | Sat None -> (
+      match exec_result with
+      | Ok _ | FatalError _ ->
+          L.die InternalError
+            "report_errors returned None but the result was not a recoverable error"
+      | Recoverable (exec_state, _) ->
+          Some exec_state )
+    | Sat (Some exec_state) ->
+        Some (exec_state :> ExecutionDomain.t) )
+
+
+let report_forced_null_alarm tenv proc_desc err_log location alarm =
+  match report_error tenv proc_desc err_log location alarm with
+  | Unsat ->
+      None
+  | Sat exec_state ->
+      (exec_state :> ExecutionDomain.t option)
+
+
 let report_exec_results tenv proc_desc err_log location results =
-  List.filter_map results ~f:(fun exec_result ->
-      match PulseResult.to_result exec_result with
-      | Ok post ->
-          Some post
-      | Error errors -> (
-        match report_errors tenv proc_desc err_log location errors with
-        | Unsat ->
-            L.d_printfln "UNSAT discovered during error reporting" ;
-            None
-        | Sat None -> (
-          match exec_result with
-          | Ok _ | FatalError _ ->
-              L.die InternalError
-                "report_errors returned None but the result was not a recoverable error"
-          | Recoverable (exec_state, _) ->
-              Some exec_state )
-        | Sat (Some exec_state) ->
-            Some (exec_state :> ExecutionDomain.t) ) )
+  List.concat_map results ~f:(fun exec_result ->
+      let alarms, exec_result = AccessResult.split_forced_null_alarms exec_result in
+      List.filter_map alarms ~f:(report_forced_null_alarm tenv proc_desc err_log location)
+      @ Option.to_list (report_exec_result tenv proc_desc err_log location exec_result) )
 
 
 let report_results tenv proc_desc err_log location results =

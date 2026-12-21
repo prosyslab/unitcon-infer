@@ -26,6 +26,7 @@ type error =
       ; must_be_valid: Trace.t * Invalidation.must_be_valid_reason option }
   | ReportableError of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
   | ISLError of {astate: AbductiveDomain.t}
+  | ForcedNullAlarm of {astate: AbductiveDomain.t; diagnostic: Diagnostic.t}
   | Summary of summary_error
 
 let is_fatal_summary = function
@@ -40,6 +41,8 @@ let is_fatal = function
       true
   | ReportableError {diagnostic} ->
       Diagnostic.aborts_execution diagnostic
+  | ForcedNullAlarm _ ->
+      false
   | Summary summary_error ->
       is_fatal_summary summary_error
 
@@ -52,7 +55,10 @@ let summary_of_error = function
 
 
 let astate_of_error = function
-  | PotentialInvalidAccess {astate} | ReportableError {astate} | ISLError {astate} ->
+  | PotentialInvalidAccess {astate}
+  | ReportableError {astate}
+  | ISLError {astate}
+  | ForcedNullAlarm {astate} ->
       astate
   | Summary summary_error ->
       (summary_of_error summary_error :> AbductiveDomain.t)
@@ -127,6 +133,28 @@ let of_abductive_access_result access_trace abductive_result =
         of_abductive_error error )
   (* note: all errors here are fatal *)
   |> PulseResult.fatal_of_result
+
+
+let add_forced_null_alarms alarms (result : _ t) : _ t =
+  match result with
+  | FatalError _ ->
+      result
+  | Ok _ | Recoverable _ ->
+      PulseResult.append_errors alarms result
+
+
+let is_forced_null_alarm = function ForcedNullAlarm _ -> true | _ -> false
+
+let split_forced_null_alarms (result : _ t) : error list * _ t =
+  match result with
+  | Ok _ ->
+      ([], result)
+  | Recoverable (x, errors) ->
+      let alarms, errors = List.partition_tf errors ~f:is_forced_null_alarm in
+      (alarms, PulseResult.append_errors errors (Ok x))
+  | FatalError (error, errors) ->
+      let alarms, errors = List.partition_tf errors ~f:is_forced_null_alarm in
+      (alarms, FatalError (error, errors))
 
 
 let of_error_f error ~f : _ t =

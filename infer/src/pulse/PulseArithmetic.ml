@@ -9,6 +9,8 @@ open! IStd
 open PulseBasicInterface
 module AbductiveDomain = PulseAbductiveDomain
 module AccessResult = PulseAccessResult
+module BaseDomain = PulseBaseDomain
+module BaseMemory = PulseBaseMemory
 
 let map_path_condition_common ~f astate =
   let phi, new_eqs = f astate.AbductiveDomain.path_condition in
@@ -86,13 +88,81 @@ let prune_eq_zero v astate =
   prune_binop ~negated:false Eq (AbstractValueOperand v) literal_zero astate
 
 
+let is_unsat_cheap astate = PathCondition.is_unsat_cheap astate.AbductiveDomain.path_condition
+
+(* A variable, a field or an array element, as opposed to the object stored there. *)
+let is_storage v ({post; pre} : AbductiveDomain.t) =
+  let is_edge_to_v (access : BaseMemory.Access.t) (address, _) =
+    match access with
+    | FieldAccess _ | ArrayAccess _ ->
+        AbstractValue.equal v address
+    | TakeAddress | Dereference ->
+        false
+  in
+  let holds heap =
+    BaseMemory.exists
+      (fun _ edges ->
+        BaseMemory.Edges.exists edges ~f:(fun (access, target) -> is_edge_to_v access target) )
+      heap
+  in
+  let is_variable stack =
+    (* the stack also maps temporaries, but directly to the object *)
+    PulseBaseStack.exists
+      (fun var (address, _) -> Var.is_pvar var && AbstractValue.equal v address)
+      stack
+  in
+  is_variable (post :> BaseDomain.t).stack
+  || holds (post :> BaseDomain.t).heap
+  || holds (pre :> BaseDomain.t).heap
+
+
+let is_this v astate =
+  AbductiveDomain.Stack.fold
+    (fun var (stack_address, _) found ->
+      match var with
+      | Var.ProgramVar pvar when Pvar.is_this pvar ->
+          AbductiveDomain.Memory.find_edge_opt stack_address Dereference astate
+          |> Option.exists ~f:(fun (this, _) -> AbstractValue.equal v this)
+      | _ ->
+          found )
+    astate false
+
+
+(* Java code loads only variables, fields and array elements. Dereferencing an object is what a
+   model does to read its content (e.g. [ThreadLocal.get]), and that content is not a reference. *)
+let is_object_content v ({post; pre} as astate : AbductiveDomain.t) =
+  let is_deref_of_object src (access : BaseMemory.Access.t) (target, _) =
+    match access with
+    | Dereference ->
+        AbstractValue.equal v target && not (is_storage src astate)
+    | FieldAccess _ | ArrayAccess _ | TakeAddress ->
+        false
+  in
+  let reads_object heap =
+    BaseMemory.exists
+      (fun src edges ->
+        BaseMemory.Edges.exists edges ~f:(fun (access, target) ->
+            is_deref_of_object src access target ) )
+      heap
+  in
+  Language.curr_language_is Java
+  && (reads_object (post :> BaseDomain.t).heap || reads_object (pre :> BaseDomain.t).heap)
+
+
+let assume_null v astate =
+  if is_storage v astate || is_this v astate || is_object_content v astate then None
+  else
+    (* compare with null, not with the integer 0, so that the summary says the object is null *)
+    prune_binop ~negated:false Eq (AbstractValueOperand v) (ConstOperand (Cint IntLit.null)) astate
+    |> PulseResult.ok
+    |> Option.filter ~f:(fun astate -> not (is_unsat_cheap astate))
+
+
 let prune_positive v astate =
   prune_binop ~negated:false Gt (AbstractValueOperand v) literal_zero astate
 
 
 let is_known_zero astate v = PathCondition.is_known_zero astate.AbductiveDomain.path_condition v
-
-let is_unsat_cheap astate = PathCondition.is_unsat_cheap astate.AbductiveDomain.path_condition
 
 let has_no_assumptions astate =
   PathCondition.has_no_assumptions astate.AbductiveDomain.path_condition

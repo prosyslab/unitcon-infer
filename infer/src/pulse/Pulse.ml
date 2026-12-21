@@ -898,6 +898,27 @@ module PulseTransferFunctions = struct
           ([ContinueProgram astate], path, astate_n) )
 
 
+  (* A forced alarm used to end its path at the first access on the target line. A null dereference
+     target lets the path go on with the object not being null, but only to the end of the line, to
+     check the other dereferences there. *)
+  let has_left_target_line proc_desc instr (astate : ExecutionDomain.t) =
+    let is_target_null_check ({kind; line} : PulseGuard.t) =
+      match kind with NullCheck _ -> Int.equal line Config.target_file_line | _ -> false
+    in
+    let is_target_file =
+      String.equal
+        (SourceFile.to_rel_path (Procdesc.get_loc proc_desc).file)
+        Config.target_file_name
+    in
+    match astate with
+    | ContinueProgram astate ->
+        Config.target_is_null_dereference && is_target_file
+        && (not (Int.equal (Sil.location_of_instr instr).line Config.target_file_line))
+        && List.exists (AbductiveDomain.get_guard_trace astate) ~f:is_target_null_check
+    | _ ->
+        false
+
+
   let exec_instr ((astate, path), astate_n) cost analysis_data cfg_node instr :
       DisjDomain.t list * NonDisjDomain.t =
     let heap_size = heap_size () in
@@ -920,7 +941,9 @@ module PulseTransferFunctions = struct
       (AbductiveDomain.pp_cost cost)
       (AbductiveDomain.pp_cost (ExecutionDomain.get_cost astate)) ;
     let astates, path, astate_n =
-      exec_instr_aux path astate astate_n analysis_data cfg_node instr
+      if has_left_target_line analysis_data.InterproceduralAnalysis.proc_desc instr astate then
+        ([], path, astate_n)
+      else exec_instr_aux path astate astate_n analysis_data cfg_node instr
     in
     (* Sometimes instead of stopping on contradictions a false path condition is recorded
        instead. Prune these early here so they don't spuriously count towards the disjunct limit. *)

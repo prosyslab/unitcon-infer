@@ -66,6 +66,12 @@ val prune_binop :
 val prune_eq_zero : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t
 (** helper function wrapping [prune_binop] *)
 
+val assume_null : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t option
+(** the state where the object is null, or [None] if this contradicts the state: the path condition
+    excludes it, or the object was already dereferenced. Variables, fields and array elements are
+    storage rather than objects, [this] is never null, and neither is the content a Java model reads
+    by dereferencing an object. *)
+
 val prune_positive : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t
 (** helper function wrapping [prune_binop] *)
 
