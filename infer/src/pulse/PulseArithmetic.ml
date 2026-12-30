@@ -112,8 +112,7 @@ let is_storage v ({post; pre} : AbductiveDomain.t) =
       stack
   in
   is_variable (post :> BaseDomain.t).stack
-  || holds (post :> BaseDomain.t).heap
-  || holds (pre :> BaseDomain.t).heap
+  || holds (post :> BaseDomain.t).heap || holds (pre :> BaseDomain.t).heap
 
 
 let is_this v astate =
@@ -160,6 +159,12 @@ let assume_null v astate =
 
 let prune_positive v astate =
   prune_binop ~negated:false Gt (AbstractValueOperand v) literal_zero astate
+
+
+(* Compare with null, not with the integer 0, so that the summary says the object is not null
+   ([!=null]) rather than giving it an integer range ([>=1]). *)
+let prune_ne_null v astate =
+  prune_binop ~negated:false Ne (AbstractValueOperand v) (ConstOperand (Cint IntLit.null)) astate
 
 
 let is_known_zero astate v = PathCondition.is_known_zero astate.AbductiveDomain.path_condition v

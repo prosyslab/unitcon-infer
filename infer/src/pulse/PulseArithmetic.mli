@@ -75,6 +75,9 @@ val assume_null : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t opti
 val prune_positive : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t
 (** helper function wrapping [prune_binop] *)
 
+val prune_ne_null : AbstractValue.t -> AbductiveDomain.t -> AbductiveDomain.t AccessResult.t
+(** assume the object [v] is not null; compares with null so the summary says [!=null] *)
+
 val is_known_zero : AbductiveDomain.t -> AbstractValue.t -> bool
 
 val is_unsat_cheap : AbductiveDomain.t -> bool

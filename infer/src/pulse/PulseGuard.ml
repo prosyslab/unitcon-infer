@@ -166,6 +166,16 @@ let mk_null_check ~location ~timestamp ~entities ~abstract_value =
   ; timestamp= timestamp_to_string timestamp }
 
 
+(* A model that only returns when its argument passes a check, such as [Args.notNull], decides
+   which paths go on like a branch of the caller. *)
+let mk_model_guard ~desc ~location ~timestamp ~entities ~abstract_value =
+  { id= mk_id ~location ~timestamp ("model_guard:" ^ desc)
+  ; kind= ModelGuard {desc}
+  ; line= source_line_of_location location
+  ; entities= with_fallback_entity ~abstract_value entities
+  ; timestamp= timestamp_to_string timestamp }
+
+
 let mk_initialized_check ~location ~timestamp ~entities ~abstract_value =
   { id= mk_id ~location ~timestamp "initialized_check"
   ; kind= InitializedCheck

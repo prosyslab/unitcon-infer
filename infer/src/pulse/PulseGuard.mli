@@ -68,6 +68,14 @@ val mk_null_check :
   -> abstract_value:AbstractValue.t option
   -> t
 
+val mk_model_guard :
+     desc:string
+  -> location:Location.t
+  -> timestamp:Timestamp.t
+  -> entities:used_entity list
+  -> abstract_value:AbstractValue.t option
+  -> t
+
 val mk_initialized_check :
      location:Location.t
   -> timestamp:Timestamp.t

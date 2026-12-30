@@ -109,43 +109,23 @@ module Arrays = struct
 end
 
 module Iterator = struct
+  let backing_collection =
+    mk_java_field "java.util" "Iterator" "__infer_model_backing_iterator_collection"
+
+
+  (* Besides the generic backing array used by [remove], the iterator remembers the collection it
+     iterates, so that [CollectionIterator.next] can return the elements [Collection.add] stored. *)
   let constructor ~desc init : model =
    fun {path; location; ret} astate ->
     let event = Hist.call_event path location desc in
     let ref = (AbstractValue.mk_fresh (), Hist.single_event path event) in
-    let<+> astate =
+    let<*> astate =
       GenericArrayBackedCollection.Iterator.construct path location event ~init ~ref astate
     in
+    let<+> astate = write_field path backing_collection init location ~ref:None ref astate in
     let astate = add_dependency_for_load_field (fst ref) (fst init) astate in
     PulseOperations.write_id (fst ret) ref astate
     |> add_dependency_for_return (Var.of_id (fst ret)) (fst ref)
-
-
-  (* {curr -> v_c} is modified to {curr -> v_fresh} and returns array[v_c] *)
-  let next ~desc iter : model =
-   fun {path; location; ret} astate ->
-    let event = Hist.call_event path location desc in
-    let new_index = AbstractValue.mk_fresh () in
-    let<*> astate, (curr_index, curr_index_hist) =
-      GenericArrayBackedCollection.Iterator.to_internal_pointer path Read location iter astate
-    in
-    let<*> astate, (curr_elem_val, curr_elem_hist) =
-      GenericArrayBackedCollection.element path location iter curr_index astate
-    in
-    let astate =
-      add_dependency_for_load_field curr_elem_val (fst iter) astate
-      |> add_dependency_for_load_field curr_elem_val curr_index
-    in
-    let<+> astate =
-      PulseOperations.write_field path location ~ref:iter
-        GenericArrayBackedCollection.Iterator.internal_pointer
-        ~obj:(new_index, Hist.add_event path event curr_index_hist)
-        astate
-    in
-    PulseOperations.write_id (fst ret)
-      (curr_elem_val, Hist.add_event path event curr_elem_hist)
-      astate
-    |> add_dependency_for_return (Var.of_id (fst ret)) curr_elem_val
 
 
   (* {curr -> v_c } is modified to {curr -> v_fresh} and writes to array[v_c] *)
@@ -536,6 +516,55 @@ module Collection = struct
     astate
 end
 
+module CollectionIterator = struct
+  (* The collection [Iterator.constructor] remembered keeps its elements in the [Collection] model's
+     fst and snd fields. Read both: a collection that was never filled by the model yields fields
+     of its precondition, so the element still depends on the object it came from. *)
+  let load_elements path location iter astate =
+    let* astate, _, coll = load_field path Iterator.backing_collection location iter astate in
+    let* astate, coll_val =
+      PulseOperations.eval_access path Read location coll Dereference astate
+    in
+    let astate = add_dependency_for_load_field (fst coll_val) (fst coll) astate in
+    let* astate, _, fst_elem = load_field path Collection.fst_field location coll_val astate in
+    let+ astate, _, snd_elem = load_field path Collection.snd_field location coll_val astate in
+    (astate, coll, [fst_elem; snd_elem])
+
+
+  (* One disjunct per element: the returned value depends on that element, the iterator and the
+     collection, which is how a guard on it is blamed on the field that stored it. *)
+  let return_element path event ret_id iter coll astate (elem, elem_hist) =
+    let ret_var = Var.of_id ret_id in
+    PulseOperations.write_id ret_id (elem, Hist.add_event path event elem_hist) astate
+    |> add_dependency_for_return ret_var elem
+    |> add_dependency_for_return ret_var (fst iter)
+    |> add_dependency_for_return ret_var (fst coll)
+    |> Basic.ok_continue
+
+
+  (* [Collection.init] leaves its element fields null, so a field known to be null is an empty slot,
+     not an element. A [null] stored by [add] cannot be told apart and is dropped as well. *)
+  let stored_elements astate elems =
+    List.filter elems ~f:(fun (elem, _) -> not (PulseArithmetic.is_known_zero astate elem))
+
+
+  (* With no stored element left, the element is unknown, as before the collection was tracked. *)
+  let elements_or_unknown path event astate elems =
+    match stored_elements astate elems with
+    | [] ->
+        [(AbstractValue.mk_fresh (), Hist.single_event path event)]
+    | stored ->
+        stored
+
+
+  let next ~desc iter : model =
+   fun {path; location; ret= ret_id, _} astate ->
+    let event = Hist.call_event path location desc in
+    let<*> astate, coll, elems = load_elements path location iter astate in
+    elements_or_unknown path event astate elems
+    |> List.concat_map ~f:(return_element path event ret_id iter coll astate)
+end
+
 module Map = struct
   let pkg_name = "java.util"
 
@@ -863,10 +892,25 @@ module Integer = struct
 end
 
 module Preconditions = struct
-  let check_not_null (address, hist) : model =
+  (* Returning normally proves the checked argument was not null; the argument is returned. Shared
+     by Guava's [Preconditions.checkNotNull] and HttpCore's [Args.notNull]. *)
+  let check_not_null ~desc (address, hist) : model =
    fun {location; path; ret= ret_id, _} astate ->
-    let event = Hist.call_event path location "Preconditions.checkNotNull" in
-    let<+> astate = PulseArithmetic.prune_positive address astate in
+    let event = Hist.call_event path location desc in
+    (* The check decides which paths go on, so record it like a branch on the argument. *)
+    let astate =
+      let entities =
+        PulseOperations.entities_with_dependency
+          (PulseOperations.entities_of_address address astate)
+          astate
+      in
+      let guard =
+        PulseGuard.mk_model_guard ~desc ~location ~timestamp:path.PulsePathContext.timestamp
+          ~entities ~abstract_value:(Some address)
+      in
+      PulseAbductiveDomain.add_guard guard astate
+    in
+    let<+> astate = PulseArithmetic.prune_ne_null address astate in
     PulseOperations.write_id ret_id (address, Hist.add_event path event hist) astate
     |> add_dependency_for_return (Var.of_id ret_id) address
 
@@ -1232,7 +1276,11 @@ let matchers : matcher list =
   ; +map_context_tenv (PatternMatch.Java.implements_lang "Integer")
     &:: "valueOf" <>$ capt_arg_payload $--> Integer.value_of
   ; +map_context_tenv (PatternMatch.Java.implements_google "common.base.Preconditions")
-    &:: "checkNotNull" $ capt_arg_payload $+...$--> Preconditions.check_not_null
+    &:: "checkNotNull" $ capt_arg_payload
+    $+...$--> Preconditions.check_not_null ~desc:"Preconditions.checkNotNull"
+  ; +map_context_tenv (PatternMatch.Java.implements "org.apache.hc.core5.util.Args")
+    &:: "notNull" $ capt_arg_payload
+    $+...$--> Preconditions.check_not_null ~desc:"Args.notNull"
   ; +map_context_tenv (PatternMatch.Java.implements_google "common.base.Preconditions")
     &:: "checkState" $ capt_arg_payload $+...$--> Preconditions.check_state_argument
   ; +map_context_tenv (PatternMatch.Java.implements_google "common.base.Preconditions")
@@ -1262,7 +1310,7 @@ let matchers : matcher list =
     $+...$--> Iterator.constructor ~desc:"Iterable.iterator"
   ; +map_context_tenv PatternMatch.Java.implements_iterator
     &:: "next" <>$ capt_arg_payload
-    $!--> Iterator.next ~desc:"Iterator.next()"
+    $!--> CollectionIterator.next ~desc:"Iterator.next()"
   ; +map_context_tenv (PatternMatch.Java.implements_lang "ThreadLocal")
     &:: "get" <>$ capt_arg_payload
     $--> ThreadLocal.get ~desc:"ThreadLocal.get()"
